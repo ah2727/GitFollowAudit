@@ -26,9 +26,16 @@ Never commit or share the token. `.env` is ignored by Git.
 
 ```sh
 python main.py
+python main.py --plain
 python main.py --json
 python main.py --csv
 ```
+
+The default interactive report uses Rich for a styled, terminal-width-aware
+summary and relationship tables, with progress indicators while GitHub data is
+being fetched. Use `--plain` for a simple text report. The `--json` and `--csv`
+options emit only machine-readable data to standard output (errors go to
+standard error); they do not display Rich output or progress indicators.
 
 The default output contains totals and usernames for:
 

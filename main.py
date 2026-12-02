@@ -10,6 +10,9 @@ import sys
 from typing import Any
 
 import requests
+from rich.console import Console
+from rich.panel import Panel
+from rich.table import Table
 
 try:
     from dotenv import load_dotenv
@@ -78,27 +81,85 @@ def fetch_usernames(session: requests.Session, endpoint: str) -> dict[str, str]:
 
 
 def build_results(following: dict[str, str], followers: dict[str, str]) -> dict[str, list[str]]:
-    following_keys = set(following)
-    follower_keys = set(followers)
+    # Compare the logins themselves rather than relying on callers to have
+    # pre-normalized dictionary keys. GitHub usernames are case-insensitive.
+    following_by_login: dict[str, str] = {}
+    for login in following.values():
+        following_by_login.setdefault(login.casefold(), login)
+    followers_by_login: dict[str, str] = {}
+    for login in followers.values():
+        followers_by_login.setdefault(login.casefold(), login)
+
+    following_keys = set(following_by_login)
+    follower_keys = set(followers_by_login)
     return {
         "Not following back": sorted(
-            (following[key] for key in following_keys - follower_keys), key=str.casefold
+            (following_by_login[key] for key in following_keys - follower_keys),
+            key=str.casefold,
         ),
         "You don't follow back": sorted(
-            (followers[key] for key in follower_keys - following_keys), key=str.casefold
+            (followers_by_login[key] for key in follower_keys - following_keys),
+            key=str.casefold,
         ),
         "Mutual": sorted(
-            (following[key] for key in following_keys & follower_keys), key=str.casefold
+            (following_by_login[key] for key in following_keys & follower_keys),
+            key=str.casefold,
         ),
     }
 
 
 def print_terminal(results: dict[str, list[str]]) -> None:
+    """Print the simple text report used by --plain."""
     for category, usernames in results.items():
         print(f"{category} ({len(usernames)}):")
         for username in usernames:
             print(f"  {username}")
         print()
+
+
+def print_rich(results: dict[str, list[str]], console: Console | None = None) -> None:
+    """Render a terminal-width-aware report for interactive terminal use."""
+    console = console or Console()
+    console.print(
+        Panel.fit(
+            "[bold white]GITHUB FOLLOW AUDIT[/bold white]\n"
+            "[dim]Your follower relationships, at a glance[/dim]",
+            border_style="bright_blue",
+            padding=(1, 3),
+        )
+    )
+
+    mutual_count = len(results["Mutual"])
+    following_count = len(results["Not following back"]) + mutual_count
+    followers_count = len(results["You don't follow back"]) + mutual_count
+    summary = Table.grid(padding=(0, 2))
+    summary.add_column(style="bold cyan")
+    summary.add_column(justify="right", style="bold")
+    summary.add_row("Following", str(following_count))
+    summary.add_row("Followers", str(followers_count))
+    summary.add_row("Mutual", str(mutual_count))
+    console.print(Panel(summary, title="[bold]Summary[/bold]", border_style="cyan"))
+
+    styles = {
+        "Not following back": "red",
+        "You don't follow back": "yellow",
+        "Mutual": "green",
+    }
+    for category, usernames in results.items():
+        table = Table(
+            title=f"{category} ({len(usernames)})",
+            title_style=f"bold {styles[category]}",
+            header_style="bold",
+            border_style=styles[category],
+            expand=True,
+        )
+        table.add_column("GitHub username", overflow="fold")
+        if usernames:
+            for username in usernames:
+                table.add_row(username)
+        else:
+            table.add_row("[dim]None[/dim]")
+        console.print(table)
 
 
 def render_json(results: dict[str, list[str]]) -> str:
@@ -126,6 +187,11 @@ def parse_args() -> argparse.Namespace:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--json", action="store_true", help="Output results as JSON.")
     modes.add_argument("--csv", action="store_true", help="Output results as CSV.")
+    modes.add_argument(
+        "--plain",
+        action="store_true",
+        help="Use plain text instead of the Rich terminal report.",
+    )
     return parser.parse_args()
 
 
@@ -146,9 +212,27 @@ def main() -> int:
             "X-GitHub-Api-Version": "2022-11-28",
         }
     )
+    interactive = not (args.json or args.csv or args.plain)
+    console = Console() if interactive else None
+    if console:
+        console.print(
+            Panel.fit(
+                "[bold white]GITHUB FOLLOW AUDIT[/bold white]\n"
+                "[dim]Collecting your GitHub relationships…[/dim]",
+                border_style="bright_blue",
+                padding=(1, 3),
+            )
+        )
+
     try:
-        followers = fetch_usernames(session, "/user/followers")
-        following = fetch_usernames(session, "/user/following")
+        if console:
+            with console.status("Fetching followers…", spinner="dots"):
+                followers = fetch_usernames(session, "/user/followers")
+            with console.status("Fetching following…", spinner="dots"):
+                following = fetch_usernames(session, "/user/following")
+        else:
+            followers = fetch_usernames(session, "/user/followers")
+            following = fetch_usernames(session, "/user/following")
         results = build_results(following, followers)
     except GitHubError as exc:
         print(f"Error: {exc}", file=sys.stderr)
@@ -158,8 +242,10 @@ def main() -> int:
         print(render_json(results))
     elif args.csv:
         print(render_csv(results), end="")
-    else:
+    elif args.plain:
         print_terminal(results)
+    else:
+        print_rich(results, console)
     return 0
 
 
