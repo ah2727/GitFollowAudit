@@ -78,17 +78,29 @@ def fetch_usernames(session: requests.Session, endpoint: str) -> dict[str, str]:
 
 
 def build_results(following: dict[str, str], followers: dict[str, str]) -> dict[str, list[str]]:
-    following_keys = set(following)
-    follower_keys = set(followers)
+    # Compare the logins themselves rather than relying on callers to have
+    # pre-normalized dictionary keys. GitHub usernames are case-insensitive.
+    following_by_login: dict[str, str] = {}
+    for login in following.values():
+        following_by_login.setdefault(login.casefold(), login)
+    followers_by_login: dict[str, str] = {}
+    for login in followers.values():
+        followers_by_login.setdefault(login.casefold(), login)
+
+    following_keys = set(following_by_login)
+    follower_keys = set(followers_by_login)
     return {
         "Not following back": sorted(
-            (following[key] for key in following_keys - follower_keys), key=str.casefold
+            (following_by_login[key] for key in following_keys - follower_keys),
+            key=str.casefold,
         ),
         "You don't follow back": sorted(
-            (followers[key] for key in follower_keys - following_keys), key=str.casefold
+            (followers_by_login[key] for key in follower_keys - following_keys),
+            key=str.casefold,
         ),
         "Mutual": sorted(
-            (following[key] for key in following_keys & follower_keys), key=str.casefold
+            (following_by_login[key] for key in following_keys & follower_keys),
+            key=str.casefold,
         ),
     }
 
